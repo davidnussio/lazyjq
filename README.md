@@ -180,6 +180,48 @@ Options:
   -V, --version                          Print version
 ```
 
+## Visual debugger
+
+Press **F5** to trace the current editor text once with
+[jqtrace](https://github.com/davidnussio/jqtrace). The view opens at the first
+stage that empties the stream, or at the final result. The pipeline shows input
+and output counts. The lineage panel follows the selected value through earlier
+stages, even when two results are equal.
+
+Try it from the checkout:
+
+```sh
+cargo run --locked -- --default-filter '.users[] | select(.active == "true") | .name' examples/users.json
+```
+
+Press F5 to see the boolean/string mismatch. Press **f** to apply the suggested
+edit to the query and trace again. Move right to Max. The second result comes
+from the third user. Press **d** to jump to Lin, who was dropped by the filter.
+Press ↑ to see Lin in the previous stage. At wider terminal sizes the list below
+the pipeline marks values that disappear at the next stage with ×. Press **u**
+to restore the original comparison while the debugger is open.
+
+| Key | Action in the debugger |
+| --- | --- |
+| ↑ / ↓ or k / j | Follow the parent or the first child of the selected value |
+| ← / → or h / l | Browse outputs of this stage |
+| f | Apply the displayed suggestion to the editor and trace again |
+| u | Undo the most recent fix in this debug session and trace again |
+| d | Cycle through inputs dropped by any stage |
+| Esc, q or F5 | Close the debugger and keep the current query |
+
+Configure the shortcut under `keybinds.global.debug` and the controls under
+`keybinds.debug`. A trace uses one JSON document. For JSON Lines, first wrap
+the documents in an array and adapt the filter. Nested filters appear as a
+single stage. Intermediate values are sampled and previews are shortened.
+
+The live preview still uses jaq 2. The debugger runs jaq 3, so some filters
+and numbers may behave differently. The debugger never replaces the normal
+result or the output of `--write-to-stdout`. Use trusted, terminating filters.
+Closing a running trace dismisses its result. Another trace can start when
+the worker finishes. A filter that never emits or finishes requires restarting
+lazyjq to debug again.
+
 ## Keybindings
 
 Press <kbd>?</kbd> (or <kbd>F1</kbd> while typing) to see all the keybindings.
@@ -192,6 +234,7 @@ typing in the query editor.
 | :- | :- |
 | <kbd>q</kbd>, <kbd>Ctrl + C</kbd> | Quit (<kbd>q</kbd> outside the query editor) |
 | <kbd>?</kbd>, <kbd>F1</kbd> | Help |
+| <kbd>F5</kbd> | Trace the current query |
 | <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd> | Focus Query / Suggestions / History / Result |
 | <kbd>/</kbd>, <kbd>i</kbd> | Focus the query editor |
 | <kbd>←</kbd>, <kbd>→</kbd> | Previous / next panel |

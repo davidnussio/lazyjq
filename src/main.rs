@@ -18,6 +18,7 @@ use app::App;
 mod builtins;
 mod config;
 use config::{Config, DEFAULT_CONFIG};
+mod debugger;
 mod editor;
 mod history;
 mod jq_worker;

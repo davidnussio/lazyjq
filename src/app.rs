@@ -25,6 +25,7 @@ use tokio::{
 use crate::{
     builtins,
     config::{keys::is_text_input, Config, QueryKeybinds},
+    debugger::{self, Debugger, Inspection},
     editor::LineEditor,
     history::History,
     jq_worker::JqWorker,
@@ -197,6 +198,7 @@ pub enum Outcome {
 }
 
 pub enum AppEvent {
+    Traced(Result<Inspection, String>),
     Evaluated {
         generation: u64,
         query: String,
@@ -242,6 +244,10 @@ pub struct App {
     pub config: Arc<Config>,
     pub focus: Panel,
     pub popup: Option<Popup>,
+    pub debugger: Option<Debugger>,
+    pub before_fix: Option<String>,
+    // A dismissed worker still owns its input. Never queue more traces behind it.
+    trace_pending: bool,
     pub editor: LineEditor,
     pub result: ResultView,
     /// Problem with the query currently typed (error, or `null` result):
@@ -311,6 +317,9 @@ impl App {
         let mut app = Self {
             focus: Panel::Query,
             popup: None,
+            debugger: None,
+            before_fix: None,
+            trace_pending: false,
             editor: LineEditor::new(default_filter.as_deref().unwrap_or("")),
             result: ResultView {
                 tree: JsonTree::new(input.clone()),
@@ -404,6 +413,7 @@ impl App {
 
     fn needs_tick(&self) -> bool {
         self.evaluating
+            || matches!(self.debugger, Some(Debugger::Loading))
             || self.loading.is_some()
             || self.toast.is_some()
             || !self.paths.is_complete()
@@ -501,6 +511,15 @@ impl App {
 
     fn handle_app_event(&mut self, event: AppEvent) {
         match event {
+            AppEvent::Traced(result) => {
+                self.trace_pending = false;
+                if matches!(self.debugger, Some(Debugger::Loading)) {
+                    self.debugger = Some(match result {
+                        Ok(snapshot) => Debugger::Ready(snapshot),
+                        Err(message) => Debugger::Failed(message),
+                    });
+                }
+            }
             AppEvent::Evaluated {
                 generation,
                 query,
@@ -738,6 +757,7 @@ impl App {
     fn handle_event(&mut self, event: Event) {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.handle_key(key),
+            Event::Mouse(_) | Event::Paste(_) if self.debugger.is_some() => {}
             Event::Mouse(mouse) => self.handle_mouse(mouse),
             Event::Paste(text) => {
                 let chars = text.chars().filter(|c| !c.is_control());
@@ -757,6 +777,35 @@ impl App {
         }
     }
 
+    fn start_trace(&mut self) {
+        if self.trace_pending || self.loading.is_some() {
+            self.notify("Wait for the running trace or file load", Severity::Warning);
+            return;
+        }
+        if self.input.len() != 1 {
+            self.notify(
+                "Debug needs one JSON document. Wrap multiple inputs in an array.",
+                Severity::Warning,
+            );
+            return;
+        }
+        match debugger::start(self.editor.text(), self.input.clone(), self.tx.clone()) {
+            Ok(()) => {
+                self.trace_pending = true;
+                self.debugger = Some(Debugger::Loading);
+            }
+            Err(e) => self.notify(format!("Cannot start debugger: {e}"), Severity::Error),
+        }
+    }
+
+    fn retrace(&mut self, query: &str) {
+        self.debugger = None;
+        self.set_focus(Panel::Query);
+        self.set_query(query);
+        self.evaluate_now();
+        self.start_trace();
+    }
+
     fn handle_key(&mut self, key: KeyEvent) {
         let config = self.config.clone();
         let global = &config.keybinds.global;
@@ -767,6 +816,34 @@ impl App {
         }
         if self.popup.is_some() {
             self.handle_popup_key(&key);
+            return;
+        }
+
+        if let Some(debugger) = &mut self.debugger {
+            let keys = &config.keybinds.debug;
+            if keys.close.matches(&key) || global.debug.matches(&key) {
+                self.debugger = None;
+                self.before_fix = None;
+            } else if keys.undo_fix.matches(&key) && !self.trace_pending {
+                if let Some(query) = self.before_fix.take() {
+                    self.retrace(&query);
+                }
+            } else if let Debugger::Ready(view) = debugger {
+                if keys.fix.matches(&key) {
+                    if let Some(query) = view.corrected(self.editor.text()) {
+                        self.before_fix = Some(self.editor.text());
+                        self.retrace(&query);
+                    }
+                } else {
+                    view.navigate(&key, keys);
+                }
+            }
+            return;
+        }
+        if global.debug.matches(&key)
+            && !(self.focus == Panel::Query && is_text_input(key.code, key.modifiers))
+        {
+            self.start_trace();
             return;
         }
 
@@ -1255,6 +1332,8 @@ impl App {
         self.worker = JqWorker::spawn(input.clone());
         self.paths = index_paths(&input, &self.tx);
         self.input = input;
+        self.debugger = None;
+        self.before_fix = None;
         self.input_epoch += 1;
         self.source = Some(source);
         // Saving now proposes a name next to the new file.
@@ -2187,5 +2266,145 @@ mod tests {
         }
         assert_eq!(app.result.query, ".");
         assert!(!app.evaluating);
+    }
+    async fn finish_trace(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while app.trace_pending {
+                app.handle_app_event(rx.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn debug_fix_and_replay() {
+        use crossterm::event::KeyCode::*;
+        let (mut a,mut rx)=app(r#"[{"name":"Ada","active":true},{"name":"Lin","active":false},{"name":"Max","active":true}]"#).await;
+        let source = r#".[] | select(.active == "true") | .name"#;
+        a.set_query(source);
+        press(&mut a, F(5));
+        finish_trace(&mut a, &mut rx).await;
+        let diagnostic = screen(&mut a);
+        assert!(diagnostic.contains("JQT001") && diagnostic.contains("3 → 0"));
+        a.handle_event(Event::Paste("other".into()));
+        assert_eq!(a.editor.text(), source);
+        press(&mut a, Char('f'));
+        finish_trace(&mut a, &mut rx).await;
+        assert_eq!(a.editor.text(), ".[] | select(.active == true) | .name");
+        assert!(screen(&mut a).contains("Output 1/2"));
+        press(&mut a, Right);
+        let path = screen(&mut a);
+        assert!(path.contains("Max") && path.contains("#3 → #2"));
+        press(&mut a, Up);
+        press(&mut a, Char('k'));
+        press(&mut a, Left);
+        press(&mut a, Down);
+        assert!(screen(&mut a).contains("Input #2 produced no output"));
+        press(&mut a, Up);
+        assert!(screen(&mut a).contains("Output 2/3"));
+        for (w, h) in [(40, 16), (1, 1), (78, 23)] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            terminal.draw(|frame| ui::draw(frame, &mut a)).unwrap();
+        }
+        press(&mut a, Esc);
+        settle(&mut a, &mut rx).await;
+        assert!(a.debugger.is_none());
+        assert_eq!(a.focus, Panel::Query);
+        assert_eq!(a.result.query, a.editor.text());
+    }
+
+    #[tokio::test]
+    async fn debug_close_ignores_pending_trace_and_preserves_state() {
+        use crossterm::event::KeyCode::*;
+        let (mut a, mut rx) = app(SAMPLE).await;
+        a.set_focus(Panel::Result);
+        let result = a.formatted_result();
+        press(&mut a, F(5));
+        assert!(a.trace_pending);
+        press(&mut a, Esc);
+        finish_trace(&mut a, &mut rx).await;
+        assert!(a.debugger.is_none());
+        assert_eq!(a.focus, Panel::Result);
+        assert_eq!(a.formatted_result(), result);
+        a.set_query(". |");
+        press(&mut a, F(5));
+        finish_trace(&mut a, &mut rx).await;
+        assert!(screen(&mut a).contains("Trace failed"));
+        press(&mut a, F(5));
+        assert_eq!(a.editor.text(), ". |");
+    }
+
+    #[tokio::test]
+    async fn debug_rejects_multiple_inputs_and_accepts_configured_key() {
+        use crossterm::event::KeyCode::*;
+        let (mut a, _) = app("1 2").await;
+        press(&mut a, F(5));
+        assert!(!a.trace_pending);
+        assert!(a.toast.unwrap().text.contains("one JSON document"));
+        let (mut a, mut rx) = app("null").await;
+        a.config = Arc::new(Config::load_from("[keybinds.global]\ndebug = 'F6'").unwrap());
+        press(&mut a, F(5));
+        assert!(a.debugger.is_none());
+        press(&mut a, F(6));
+        finish_trace(&mut a, &mut rx).await;
+        assert!(screen(&mut a).contains("null"));
+    }
+    #[tokio::test]
+    async fn debug_drops_and_undo_restore_the_original_query() {
+        use crossterm::event::KeyCode::*;
+        let (mut a, mut rx) = app(r#"[{"ok":false},{"ok":true},{"ok":false}]"#).await;
+        let original = r#".[] | select(.ok == "true") | .ok"#;
+        a.set_query(original);
+        press(&mut a, F(5));
+        finish_trace(&mut a, &mut rx).await;
+        press(&mut a, Char('f'));
+        finish_trace(&mut a, &mut rx).await;
+        assert!(screen(&mut a).contains("undo fix"));
+        for n in [1, 3, 1] {
+            press(&mut a, Char('d'));
+            assert!(screen(&mut a).contains(&format!("Input #{n} produced no output")));
+        }
+        press(&mut a, Char('u'));
+        finish_trace(&mut a, &mut rx).await;
+        assert_eq!(a.editor.text(), original);
+        assert!(screen(&mut a).contains("JQT001"));
+        assert!(a.before_fix.is_none());
+        press(&mut a, Char('f'));
+        finish_trace(&mut a, &mut rx).await;
+        press(&mut a, Esc);
+        assert!(a.before_fix.is_none());
+        assert_eq!(a.editor.text(), ".[] | select(.ok == true) | .ok");
+    }
+
+    #[tokio::test]
+    async fn debug_small_terminals_show_edit_and_selected_value() {
+        use crossterm::event::KeyCode::*;
+        let (mut a, mut rx) = app(r#"[{"active":true},{"active":false}]"#).await;
+        a.set_query(r#".[] | select(.active == "true") | .active"#);
+        press(&mut a, F(5));
+        finish_trace(&mut a, &mut rx).await;
+        for (w, h) in [(40, 16), (80, 24)] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            terminal.draw(|frame| ui::draw(frame, &mut a)).unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(text.contains(r#"select(.active == "true")"#));
+            assert!(text.contains("→ select(.active == true)"));
+            assert!(text.contains("↑↓ stage"));
+        }
+        press(&mut a, Char('f'));
+        finish_trace(&mut a, &mut rx).await;
+        assert!(screen(&mut a).contains("Results · 1"));
+        press(&mut a, Char('d'));
+        press(&mut a, Up);
+        assert!(screen(&mut a).contains("▶2×"));
     }
 }

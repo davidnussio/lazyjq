@@ -219,6 +219,7 @@ pub struct OpenConfig {
 #[derive(Deserialize)]
 pub struct Keybinds {
     pub global: GlobalKeybinds,
+    pub debug: DebugKeybinds,
     pub query: QueryKeybinds,
     pub list: ListKeybinds,
     pub result: ResultKeybinds,
@@ -230,6 +231,7 @@ pub struct GlobalKeybinds {
     pub quit: Keys,
     pub force_quit: Keys,
     pub help: Keys,
+    pub debug: Keys,
     pub copy_query: Keys,
     pub copy_result: Keys,
     pub save_result: Keys,
@@ -240,6 +242,18 @@ pub struct GlobalKeybinds {
     pub focus_result: Keys,
     pub next_panel: Keys,
     pub previous_panel: Keys,
+}
+
+#[derive(Deserialize)]
+pub struct DebugKeybinds {
+    pub previous_stage: Keys,
+    pub next_stage: Keys,
+    pub previous_value: Keys,
+    pub next_value: Keys,
+    pub fix: Keys,
+    pub undo_fix: Keys,
+    pub next_dropped: Keys,
+    pub close: Keys,
 }
 
 #[derive(Deserialize)]

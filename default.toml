@@ -125,6 +125,7 @@ spin_duration = "100ms"
 quit = ["q"]
 force_quit = ["Ctrl+C"]
 help = ["?", "F1"]
+debug = ["F5"]
 copy_query = ["Ctrl+Q"]
 copy_result = ["Ctrl+Y"]
 # Save the result to a file (asks for the path)
@@ -137,6 +138,17 @@ focus_history = ["3"]
 focus_result = ["4"]
 next_panel = ["Right"]
 previous_panel = ["Left"]
+
+# Trace replay (F5)
+[keybinds.debug]
+previous_stage = ["Up", "k"]
+next_stage = ["Down", "j"]
+previous_value = ["Left", "h"]
+next_value = ["Right", "l"]
+fix = ["f"]
+undo_fix = ["u"]
+next_dropped = ["d"]
+close = ["Esc", "q"]
 
 # Query editor
 [keybinds.query]

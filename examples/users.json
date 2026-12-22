@@ -1,0 +1,7 @@
+{
+  "users": [
+    { "name": "Ada", "active": true },
+    { "name": "Lin", "active": false },
+    { "name": "Max", "active": true }
+  ]
+}

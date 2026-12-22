@@ -31,9 +31,15 @@ use crate::{
     suggestions::SuggestionKind,
 };
 
+mod debug;
+
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    if let Some(state) = &app.debugger {
+        debug::draw(frame, app, state);
+        return;
+    }
     let config = app.config.clone();
     let [main, bottom] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
@@ -446,6 +452,7 @@ fn hints(app: &App) -> Vec<(&Keys, &'static str)> {
     match app.focus {
         Panel::Query => vec![
             (&k.query.submit, "run"),
+            (&k.global.debug, "debug"),
             (&k.query.complete, "complete"),
             (&k.query.history_previous, "history"),
             (&k.query.leave, "result"),
@@ -479,6 +486,7 @@ fn hints(app: &App) -> Vec<(&Keys, &'static str)> {
         ],
         Panel::Result => vec![
             (&k.result.toggle, "fold"),
+            (&k.global.debug, "debug"),
             (&k.result.drill_down, "drill down"),
             (&k.result.drill_up, "back"),
             (&k.result.copy_menu, "copy"),
@@ -557,6 +565,7 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
                 (&k.global.quit, "Quit (outside the query editor)"),
                 (&k.global.force_quit, "Quit"),
                 (&k.global.help, "Show this help"),
+                (&k.global.debug, "Debug the current query"),
                 (&k.global.copy_query, "Copy the query"),
                 (&k.global.copy_result, "Copy the result"),
                 (&k.global.save_result, "Save the result to a file"),
@@ -631,6 +640,19 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
                 ),
                 (&k.result.copy_menu, "Copy or save menu"),
                 (&k.result.back, "Back to the query"),
+            ],
+        ),
+        (
+            "Debugger",
+            vec![
+                (&k.debug.previous_stage, "Previous stage"),
+                (&k.debug.next_stage, "Next stage"),
+                (&k.debug.previous_value, "Previous output"),
+                (&k.debug.next_value, "Next output"),
+                (&k.debug.fix, "Apply suggested edit and trace again"),
+                (&k.debug.undo_fix, "Undo the last fix in this trace session"),
+                (&k.debug.next_dropped, "Jump to the next dropped input"),
+                (&k.debug.close, "Return to the editor"),
             ],
         ),
         (
