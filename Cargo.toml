@@ -16,7 +16,7 @@ include = [
 ]
 
 [dependencies]
-jqtrace = { git = "https://github.com/davidnussio/jqtrace.git", rev = "440cec1da0e398e84515c140c5805eea66cf3646" }
+jqtrace = { git = "https://github.com/davidnussio/jqtrace.git", rev = "736c601ff62ba80871052e1038219ada3bc478c6" }
 anyhow = "1.0.102"
 arboard = { version = "3.6.1", features =  ["wayland-data-control"] }
 clap = { version = "4.6.0", features = ["derive"] }

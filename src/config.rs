@@ -252,6 +252,8 @@ pub struct DebugKeybinds {
     pub next_value: Keys,
     pub fix: Keys,
     pub undo_fix: Keys,
+    pub step_into: Keys,
+    pub step_out: Keys,
     pub next_dropped: Keys,
     pub close: Keys,
 }

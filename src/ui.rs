@@ -652,6 +652,8 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
                 (&k.debug.fix, "Apply suggested edit and trace again"),
                 (&k.debug.undo_fix, "Undo the last fix in this trace session"),
                 (&k.debug.next_dropped, "Jump to the next dropped input"),
+                (&k.debug.step_into, "Enter nested pipeline"),
+                (&k.debug.step_out, "Return to parent pipeline"),
                 (&k.debug.close, "Return to the editor"),
             ],
         ),

@@ -1156,7 +1156,7 @@ dependencies = [
 [[package]]
 name = "jqtrace"
 version = "0.1.0"
-source = "git+https://github.com/davidnussio/jqtrace.git?rev=440cec1da0e398e84515c140c5805eea66cf3646#440cec1da0e398e84515c140c5805eea66cf3646"
+source = "git+https://github.com/davidnussio/jqtrace.git?rev=736c601ff62ba80871052e1038219ada3bc478c6#736c601ff62ba80871052e1038219ada3bc478c6"
 dependencies = [
  "clap",
  "jaq-core 3.1.2",

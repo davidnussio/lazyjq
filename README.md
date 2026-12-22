@@ -203,17 +203,39 @@ to restore the original comparison while the debugger is open.
 
 | Key | Action in the debugger |
 | --- | --- |
+| Enter | Enter the selected stage marked ↘ |
+| Backspace | Return to the parent pipeline and restore its selection |
 | ↑ / ↓ or k / j | Follow the parent or the first child of the selected value |
 | ← / → or h / l | Browse outputs of this stage |
 | f | Apply the displayed suggestion to the editor and trace again |
 | u | Undo the most recent fix in this debug session and trace again |
-| d | Cycle through inputs dropped by any stage |
+| d | Cycle through dropped inputs in the current pipeline |
 | Esc, q or F5 | Close the debugger and keep the current query |
 
 Configure the shortcut under `keybinds.global.debug` and the controls under
 `keybinds.debug`. A trace uses one JSON document. For JSON Lines, first wrap
-the documents in an array and adapt the filter. Nested filters appear as a
-single stage. Intermediate values are sampled and previews are shortened.
+the documents in an array and adapt the filter. Intermediate values are sampled and
+previews are shortened.
+
+### Nested pipelines
+
+```sh
+cargo run --locked -- --default-filter '.orders | map(select(.status == "paid") | .items[] | select(.qty > 0) | {sku,total:(.price * .qty)})' examples/orders.json
+```
+
+Press **F5**, then **Enter** on ↘ map. Press **d** to inspect the cancelled
+order B202. Press **→** to select C303, then **↓** three times to follow Pen
+to its total of 48. **Backspace** restores the outer array. Applying a fix
+or undoing it reopens the edited inner stage.
+
+The debugger expands standalone `map(f)`, `[f]` and `(a | b)` stages up to
+eight levels deep. Filters inside arbitrary expressions and unsupported
+control flow stay opaque. Inner emissions combine all calls in execution
+order. The header tracks the original entry and shows its parent input when
+multiple parent inputs contribute. A × count beside a stage shows how many
+inputs produced no output there, even when another input emitted several values.
+Entering and leaving a stage replays the same trace. All levels share
+the trace event and sampling limits.
 
 The live preview still uses jaq 2. The debugger runs jaq 3, so some filters
 and numbers may behave differently. The debugger never replaces the normal

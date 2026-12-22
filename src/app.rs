@@ -245,7 +245,7 @@ pub struct App {
     pub focus: Panel,
     pub popup: Option<Popup>,
     pub debugger: Option<Debugger>,
-    pub before_fix: Option<String>,
+    pub before_fix: Option<(String, Vec<usize>)>,
     // A dismissed worker still owns its input. Never queue more traces behind it.
     trace_pending: bool,
     pub editor: LineEditor,
@@ -777,7 +777,7 @@ impl App {
         }
     }
 
-    fn start_trace(&mut self) {
+    fn start_trace(&mut self, path: Vec<usize>) {
         if self.trace_pending || self.loading.is_some() {
             self.notify("Wait for the running trace or file load", Severity::Warning);
             return;
@@ -789,7 +789,12 @@ impl App {
             );
             return;
         }
-        match debugger::start(self.editor.text(), self.input.clone(), self.tx.clone()) {
+        match debugger::start(
+            self.editor.text(),
+            path,
+            self.input.clone(),
+            self.tx.clone(),
+        ) {
             Ok(()) => {
                 self.trace_pending = true;
                 self.debugger = Some(Debugger::Loading);
@@ -798,12 +803,12 @@ impl App {
         }
     }
 
-    fn retrace(&mut self, query: &str) {
+    fn retrace(&mut self, query: &str, path: Vec<usize>) {
         self.debugger = None;
         self.set_focus(Panel::Query);
         self.set_query(query);
         self.evaluate_now();
-        self.start_trace();
+        self.start_trace(path);
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
@@ -825,14 +830,15 @@ impl App {
                 self.debugger = None;
                 self.before_fix = None;
             } else if keys.undo_fix.matches(&key) && !self.trace_pending {
-                if let Some(query) = self.before_fix.take() {
-                    self.retrace(&query);
+                if let Some((query, path)) = self.before_fix.take() {
+                    self.retrace(&query, path);
                 }
             } else if let Debugger::Ready(view) = debugger {
                 if keys.fix.matches(&key) {
                     if let Some(query) = view.corrected(self.editor.text()) {
-                        self.before_fix = Some(self.editor.text());
-                        self.retrace(&query);
+                        let path = view.scope_path();
+                        self.before_fix = Some((self.editor.text(), path.clone()));
+                        self.retrace(&query, path);
                     }
                 } else {
                     view.navigate(&key, keys);
@@ -843,7 +849,7 @@ impl App {
         if global.debug.matches(&key)
             && !(self.focus == Panel::Query && is_text_input(key.code, key.modifiers))
         {
-            self.start_trace();
+            self.start_trace(Vec::new());
             return;
         }
 
@@ -2161,8 +2167,12 @@ mod tests {
     }
 
     fn screen(app: &mut App) -> String {
+        screen_at(app, 100, 30)
+    }
+
+    fn screen_at(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| ui::draw(frame, app)).unwrap();
         terminal
             .backend()
@@ -2275,6 +2285,97 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn debug_nested_orders_and_first_stage_drop() {
+        use crossterm::event::KeyCode::*;
+        let (mut a, mut rx) = app(include_str!("../examples/orders.json")).await;
+        a.set_query(r#".orders | map(select(.status == "paid") | .items[] | select(.qty > 0) | {sku,total:(.price * .qty)})"#);
+        press(&mut a, F(5));
+        finish_trace(&mut a, &mut rx).await;
+        assert!(screen(&mut a).contains("↘ map"));
+        press(&mut a, Enter);
+        assert!(screen(&mut a).contains("Pipeline 1/4"));
+        let narrow = screen_at(&mut a, 40, 16);
+        assert!(narrow.contains("Backspace out") && narrow.contains("←→ value"));
+        press(&mut a, Char('d'));
+        let dropped = screen(&mut a);
+        assert!(dropped.contains("Entry 2/3"));
+        assert_eq!(dropped.matches("×1").count(), 2);
+        assert!(dropped.contains("B202") && dropped.contains("Input #2 produced no output"));
+        for key in [Right, Down, Down, Down] {
+            press(&mut a, key);
+        }
+        let last = screen(&mut a);
+        assert!(
+            last.contains("Pen")
+                && last.contains("48")
+                && last.contains(r#"Input #3 · {"id":"C303""#)
+        );
+        press(&mut a, Backspace);
+        assert!(screen(&mut a).contains("Pipeline 2/2"));
+    }
+
+    #[tokio::test]
+    async fn debug_nested_duplicates_and_parent_selection() {
+        use crossterm::event::KeyCode::*;
+        let (mut a, mut rx) = app("[[0,2],[2,-1,3]]").await;
+        a.set_query("map(map(select(. > 0) | . * 2))");
+        press(&mut a, F(5));
+        finish_trace(&mut a, &mut rx).await;
+        for key in [Enter, Right, Enter, Down] {
+            press(&mut a, key);
+        }
+        let second = screen(&mut a);
+        assert!(second.contains("Parent input #2") && second.contains("Output 2/3"));
+        press(&mut a, Left);
+        assert!(screen(&mut a).contains("Parent input #1"));
+        press(&mut a, Backspace);
+        assert!(screen(&mut a).contains("Output 2/2"));
+        press(&mut a, Backspace);
+        assert!(screen(&mut a).contains("Results · 1"));
+    }
+
+    #[tokio::test]
+    async fn debug_nested_array_group_and_unsampled_emission() {
+        use crossterm::event::KeyCode::*;
+        let (mut a, mut rx) = app("[]").await;
+        a.set_query("[(range(25) | . + 1)]");
+        press(&mut a, F(5));
+        finish_trace(&mut a, &mut rx).await;
+        for key in [Enter, Enter, Down] {
+            press(&mut a, key);
+        }
+        for _ in 0..24 {
+            press(&mut a, Right);
+        }
+        let last = screen(&mut a);
+        assert!(last.contains("array #1 › group #1"));
+        assert!(last.contains("Output 25/25") && last.contains("Value not sampled"));
+        press(&mut a, Up);
+        assert!(screen(&mut a).contains("Output 25/25"));
+    }
+
+    #[tokio::test]
+    async fn debug_nested_fix_and_undo_restore_stage() {
+        use crossterm::event::KeyCode::*;
+        let (mut a, mut rx) = app(include_str!("../examples/users.json")).await;
+        let original = r#".users | map(. | select(.active == "true") | .name)"#;
+        a.set_query(original);
+        press(&mut a, F(5));
+        finish_trace(&mut a, &mut rx).await;
+        press(&mut a, Enter);
+        assert!(screen(&mut a).contains("JQT001"));
+        press(&mut a, Char('f'));
+        finish_trace(&mut a, &mut rx).await;
+        assert!(screen(&mut a).contains("Pipeline 2/3"));
+        press(&mut a, Backspace);
+        assert!(screen(&mut a).contains(r#"["Ada","Max"]"#));
+        press(&mut a, Char('u'));
+        finish_trace(&mut a, &mut rx).await;
+        assert_eq!(a.editor.text(), original);
+        assert!(screen(&mut a).contains("JQT001"));
     }
 
     #[tokio::test]

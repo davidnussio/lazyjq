@@ -57,19 +57,33 @@ pub(super) fn draw(frame: &mut Frame, app: &App, state: &Debugger) {
     let config = &app.config;
     let k = &config.keybinds.debug;
     let theme = &config.theme;
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Min(0),
-        Constraint::Length(u16::from(!config.no_hint)),
-    ])
-    .areas(frame.area());
     let ready = if let Debugger::Ready(view) = state {
         Some(view)
     } else {
         None
     };
+    let split_hints = frame.area().width < 75
+        && frame.area().height >= 14
+        && ready.is_some_and(Inspection::is_nested);
+    let hint_rows = if config.no_hint {
+        0
+    } else if split_hints {
+        2
+    } else {
+        1
+    };
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(0),
+        Constraint::Length(hint_rows),
+    ])
+    .areas(frame.area());
     let query = app.editor.text();
-    let title = block(config, "jqtrace · jaq 3".into()).border_style(theme.active_border);
+    let title = block(
+        config,
+        ready.map_or_else(|| "jqtrace · jaq 3".into(), Inspection::breadcrumb),
+    )
+    .border_style(theme.active_border);
     let line = if let Some(view) = ready {
         let s = view.current();
         if query.trim().is_empty() {
@@ -103,12 +117,21 @@ pub(super) fn draw(frame: &mut Frame, app: &App, state: &Debugger) {
     frame.render_widget(Paragraph::new(line).block(title), header);
     let compact = footer.width < 75;
     let mut hints = Vec::new();
+    let mut navigation = Vec::new();
     let mut push = |key: &Keys, action: &'static str| {
         if let Some(label) = key.display() {
             hints.push((label.to_owned(), action));
         }
     };
-    push(&k.close, "back");
+    push(&k.close, "close");
+    if let Some(view) = ready {
+        if view.trace().nested.iter().any(|n| n.stage == view.stage) {
+            push(&k.step_into, "into");
+        }
+        if view.is_nested() {
+            push(&k.step_out, "out");
+        }
+    }
     if app.before_fix.is_some() && !matches!(state, Debugger::Loading) {
         push(&k.undo_fix, if compact { "undo" } else { "undo fix" });
     }
@@ -131,13 +154,13 @@ pub(super) fn draw(frame: &mut Frame, app: &App, state: &Debugger) {
                 push(&k.next_dropped, if compact { "drop" } else { "dropped" });
             }
             let pair = |a: &Keys, b: &Keys| format!("{}{}", hint(a), hint(b));
-            hints.push((pair(&k.previous_stage, &k.next_stage), "stage"));
+            navigation.push((pair(&k.previous_stage, &k.next_stage), "stage"));
             if view.current().outputs > 1 || (view.dropped.is_some() && view.current().outputs > 0)
             {
-                hints.push((pair(&k.previous_value, &k.next_value), "value"));
+                navigation.push((pair(&k.previous_value, &k.next_value), "value"));
             }
             let [steps, details] = if body.width < config.ui.portrait_threshold {
-                let lines = (view.trace.stages.len() + 2)
+                let lines = (view.trace().stages.len() + 2)
                     .min(usize::from((body.height.saturating_mul(2) / 5).max(3)))
                     as u16;
                 Layout::vertical([Constraint::Length(lines), Constraint::Min(0)]).areas(body)
@@ -146,11 +169,11 @@ pub(super) fn draw(frame: &mut Frame, app: &App, state: &Debugger) {
             };
             let max_rows = usize::from(steps.height.saturating_sub(7));
             if steps.width < body.width
-                && view.trace.stages.len() <= max_rows
+                && view.trace().stages.len() <= max_rows
                 && view.current().outputs > 0
             {
                 let [top, values] = Layout::vertical([
-                    Constraint::Length(view.trace.stages.len() as u16 + 2),
+                    Constraint::Length(view.trace().stages.len() as u16 + 2),
                     Constraint::Min(0),
                 ])
                 .areas(steps);
@@ -163,22 +186,31 @@ pub(super) fn draw(frame: &mut Frame, app: &App, state: &Debugger) {
         }
     }
     if !config.no_hint {
-        let spans = hints
-            .into_iter()
-            .flat_map(|(key, action)| {
-                [
-                    Span::styled(format!("{key} "), theme.hint_key),
-                    Span::styled(format!("{action} "), theme.hint_text),
-                ]
-            })
-            .collect::<Vec<_>>();
-        frame.render_widget(Line::from(spans), footer);
+        let line = |items: Vec<(String, &'static str)>| {
+            Line::from(
+                items
+                    .into_iter()
+                    .flat_map(|(key, action)| {
+                        [
+                            Span::styled(format!("{key} "), theme.hint_key),
+                            Span::styled(format!("{action} "), theme.hint_text),
+                        ]
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        if split_hints {
+            frame.render_widget(Paragraph::new(vec![line(hints), line(navigation)]), footer);
+        } else {
+            hints.extend(navigation);
+            frame.render_widget(line(hints), footer);
+        }
     }
 }
 
 fn pipeline(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
     let theme = &config.theme;
-    let stages = &view.trace.stages;
+    let stages = &view.trace().stages;
     let height = usize::from(area.height.saturating_sub(2));
     let start = view
         .stage
@@ -198,6 +230,11 @@ fn pipeline(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
             } else {
                 theme.title
             };
+            let branch = if view.trace().nested.iter().any(|n| n.stage == s.id) {
+                "↘ "
+            } else {
+                ""
+            };
             let marker = if active {
                 "▶"
             } else if lost {
@@ -205,13 +242,24 @@ fn pipeline(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
             } else {
                 " "
             };
-            Line::styled(
-                clip(
-                    &format!("{marker} {} → {}  {}", s.inputs, s.outputs, s.expression),
-                    usize::from(area.width.saturating_sub(2)),
-                ),
-                style,
-            )
+            let width = usize::from(area.width.saturating_sub(2));
+            let count = view.stage_drops(s.id);
+            let label = if count > 0 && width >= 36 {
+                format!("  ×{count}")
+            } else {
+                String::new()
+            };
+            let row = format!(
+                "{marker}{:02}  {} → {}  {branch}{}",
+                s.id + 1,
+                s.inputs,
+                s.outputs,
+                s.expression
+            );
+            Line::from(vec![
+                Span::styled(clip(&row, width.saturating_sub(label.width())), style),
+                Span::styled(label, theme.warning),
+            ])
         })
         .collect::<Vec<_>>();
     frame.render_widget(
@@ -233,18 +281,18 @@ fn outputs(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
         .output
         .saturating_sub(height / 2)
         .min(stage.outputs.saturating_sub(height));
-    let mut cursor = view.trace.replay().expect("trace has stages");
+    let mut cursor = view.trace().replay().expect("trace has stages");
     let has_next = cursor.seek(stage.id + 1).is_some();
     let rows = (start..stage.outputs)
         .take(height)
         .map(|index| {
             let selected = view.dropped.is_none() && index == view.output;
-            let value = if has_next {
+            let value = if has_next || view.is_nested() {
                 stage.links[index]
                     .sample
-                    .map(|id| &view.trace.events[id].value)
+                    .map(|id| &view.trace().events[id].value)
             } else {
-                view.trace.output.get(index)
+                view.trace().output.get(index)
             };
             let dropped = has_next && cursor.children(index).is_some_and(|range| range.is_empty());
             let style = if selected {
@@ -265,7 +313,13 @@ fn outputs(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
             )
         })
         .collect::<Vec<_>>();
-    let label = if has_next { "Stage values" } else { "Results" };
+    let label = if has_next {
+        "Stage values"
+    } else if view.is_nested() {
+        "Inner emissions"
+    } else {
+        "Results"
+    };
     frame.render_widget(
         Paragraph::new(rows).block(block(config, format!("{label} · {}", stage.outputs))),
         area,
@@ -307,7 +361,7 @@ fn inspect(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
             );
             lines.push(Line::styled(format!("→ {expression}"), theme.doc_code));
         }
-        if stage.id > 0 {
+        if stage.id > 0 || view.is_nested() {
             let first = view.dropped.unwrap_or(0);
             let count = if view.dropped.is_some() {
                 1
@@ -321,15 +375,8 @@ fn inspect(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
                 ),
                 theme.doc_heading,
             ));
-            for link in view.trace.stages[stage.id - 1]
-                .links
-                .iter()
-                .skip(first)
-                .take(count)
-            {
-                lines.push(Line::raw(preview(
-                    link.sample.map(|i| &view.trace.events[i].value),
-                )));
+            for input in first..first + count {
+                lines.push(Line::raw(preview(view.input(input))));
             }
         }
         frame.render_widget(
@@ -341,19 +388,16 @@ fn inspect(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
         return;
     }
     if let Some(input) = view.dropped {
-        let previous = &view.trace.stages[stage.id - 1];
-        let sample = previous.links[input]
-            .sample
-            .map(|id| &view.trace.events[id].value);
+        let sample = view.input(input);
         frame.render_widget(
             Paragraph::new(vec![
                 Line::styled(
                     format!("Input #{} produced no output.", input + 1),
                     theme.warning,
                 ),
-                Line::raw(preview(sample)),
+                Line::styled(format!("↳ {}", stage.expression), theme.doc_code),
                 Line::default(),
-                Line::raw("Choose another value or return to the previous stage."),
+                Line::raw(preview(sample)),
             ])
             .wrap(Wrap { trim: false })
             .block(block(config, "Dropped input".into())),
@@ -361,7 +405,7 @@ fn inspect(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
         );
         return;
     }
-    let Some(path) = view.trace.ancestry(view.stage, view.output) else {
+    let Some(path) = view.trace().ancestry(view.stage, view.output) else {
         frame.render_widget(
             Paragraph::new("No input from the previous stage")
                 .block(block(config, "Output".into())),
@@ -387,6 +431,19 @@ fn inspect(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
             )),
         output,
     );
+    let input_title = if view.is_nested() {
+        let entry = path[0].input;
+        format!(
+            "Input #{} · {}",
+            entry + 1,
+            clip(
+                &preview(view.entry_value(entry)),
+                usize::from(lineage.width.saturating_sub(18))
+            )
+        )
+    } else {
+        "Lineage · input → output".into()
+    };
     let start = path
         .len()
         .saturating_sub(usize::from(lineage.height.saturating_sub(2)));
@@ -406,7 +463,7 @@ fn inspect(frame: &mut Frame, config: &Config, view: &Inspection, area: Rect) {
         })
         .collect::<Vec<_>>();
     frame.render_widget(
-        Paragraph::new(rows).block(block(config, "Lineage · input → output".into())),
+        Paragraph::new(rows).block(block(config, input_title)),
         lineage,
     );
 }

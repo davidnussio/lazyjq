@@ -147,6 +147,8 @@ previous_value = ["Left", "h"]
 next_value = ["Right", "l"]
 fix = ["f"]
 undo_fix = ["u"]
+step_into = ["Enter"]
+step_out = ["Backspace"]
 next_dropped = ["d"]
 close = ["Esc", "q"]
 

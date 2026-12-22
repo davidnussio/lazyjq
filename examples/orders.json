@@ -1,0 +1,16 @@
+{
+  "orders": [
+    {"id":"A101","status":"paid","items":[
+      {"sku":"Mouse","price":24,"qty":2},
+      {"sku":"Cable","price":8,"qty":1},
+      {"sku":"Stand","price":30,"qty":2}
+    ]},
+    {"id":"B202","status":"cancelled","items":[
+      {"sku":"Dock","price":90,"qty":1}
+    ]},
+    {"id":"C303","status":"paid","items":[
+      {"sku":"Pen","price":8,"qty":6},
+      {"sku":"Case","price":12,"qty":0}
+    ]}
+  ]
+}
